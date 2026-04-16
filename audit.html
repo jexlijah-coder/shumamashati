@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mashati REgistration — Audit Log</title>
+  <script src="../../mashati-core.js"></script>
+  <style>
+    .audit-filters { display:flex; gap:10px; flex-wrap:wrap; margin-bottom:20px; }
+    .audit-filters select, .audit-filters input { max-width:180px; }
+    .action-pill {
+      display:inline-flex; align-items:center; gap:5px;
+      padding:3px 10px; border-radius:99px; font-size:11px; font-weight:600;
+    }
+    .action-CREATE { background:rgba(46,204,113,0.15);  color:var(--green); }
+    .action-UPDATE { background:rgba(201,168,76,0.15);  color:var(--gold); }
+    .action-DELETE { background:rgba(231,76,60,0.15);   color:var(--red); }
+    .action-LOGIN  { background:rgba(52,152,219,0.15);  color:var(--blue); }
+    .action-other  { background:rgba(255,255,255,0.06); color:var(--text-muted); }
+    .detail-json { font-size:12px; font-family:monospace; color:var(--text-muted); max-width:220px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  </style>
+</head>
+<body>
+<div id="app-shell"></div>
+<script>
+window.addEventListener('mashati:ready', async function() {
+  const session = await Auth.requireAuth('../../index.html');
+  if (!session) return;
+  Layout.injectStyles();
+  await Layout.render('audit', {
+    dashboard: 'index.html', register: '../students/register.html',
+    students: '../students/index.html', alumni: '../alumni/index.html',
+    audit: 'audit.html', rules: 'rules.html', logout: '../../index.html'
+  });
+
+  const content = document.getElementById('page-content');
+
+  content.innerHTML = `
+    <div style="margin-bottom:24px">
+      <h1 style="font-family:var(--font-display);font-size:26px;color:var(--text)">Audit Log</h1>
+      <p style="color:var(--text-muted);font-size:13px;margin-top:4px">All system activity — creation, edits, deletions, and logins.</p>
+    </div>
+
+    <div class="audit-filters">
+      <select id="filter-action" class="form-select" style="max-width:160px">
+        <option value="">All Actions</option>
+        <option value="CREATE">CREATE</option>
+        <option value="UPDATE">UPDATE</option>
+        <option value="DELETE">DELETE</option>
+        <option value="LOGIN">LOGIN</option>
+      </select>
+      <select id="filter-entity" class="form-select" style="max-width:160px">
+        <option value="">All Entities</option>
+        <option value="students">Students</option>
+        <option value="payments">Payments</option>
+        <option value="checklist_items">Checklist</option>
+      </select>
+      <input id="filter-date" type="date" class="form-input" style="max-width:160px">
+      <button class="btn btn-ghost btn-sm" id="btn-clear-filters">Clear</button>
+    </div>
+
+    <div class="card">
+      <div class="table-wrap">
+        <table class="table">
+          <thead>
+            <tr>
+              <th>Action</th>
+              <th>Entity</th>
+              <th>Details</th>
+              <th>User</th>
+              <th>Date &amp; Time</th>
+            </tr>
+          </thead>
+          <tbody id="audit-body">
+            ${UI.skeletonRows(5,8)}
+          </tbody>
+        </table>
+      </div>
+      <div class="card-footer" style="display:flex;align-items:center;justify-content:space-between">
+        <span id="audit-count" style="font-size:13px;color:var(--text-muted)"></span>
+        <div class="pagination" id="audit-pagination"></div>
+      </div>
+    </div>
+  `;
+
+  let page=1, pageSize=20, total=0;
+  let filterAction='', filterEntity='', filterDate='';
+
+  async function load() {
+    const tbody = document.getElementById('audit-body');
+    tbody.innerHTML = UI.skeletonRows(5,8);
+
+    let query = SUPA.from('audit_logs').select('*', {count:'exact'}).order('created_at',{ascending:false});
+    if (filterAction) query = query.eq('action', filterAction);
+    if (filterEntity) query = query.eq('entity', filterEntity);
+    if (filterDate)   query = query.gte('created_at', filterDate).lt('created_at', nextDay(filterDate));
+    query = query.range((page-1)*pageSize, page*pageSize-1);
+
+    const { data, count, error } = await query;
+
+    if (error) {
+      tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;padding:40px">
+        <div style="color:var(--red);font-size:13px;margin-bottom:8px">⚠ Failed to load audit logs</div>
+        <div style="color:var(--text-muted);font-size:12px;font-family:monospace">${error.message}</div>
+      </td></tr>`;
+      document.getElementById('audit-count').textContent = 'Error loading';
+      return;
+    }
+
+    total = count ?? 0;
+    const logs = data ?? [];
+    document.getElementById('audit-count').textContent = `${total} record${total===1?'':'s'}`;
+
+    tbody.innerHTML = logs.length===0
+      ? `<tr><td colspan="5" style="text-align:center;padding:40px;color:var(--text-muted)">No audit records found.</td></tr>`
+      : logs.map(log=>{
+          const cls = ['CREATE','UPDATE','DELETE','LOGIN'].includes(log.action) ? `action-${log.action}` : 'action-other';
+          const detail = log.details ? JSON.stringify(log.details).substring(0,60)+'…' : '—';
+          const dt = new Date(log.created_at);
+          const time = dt.toLocaleTimeString('en-TZ',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+          return `<tr>
+            <td><span class="action-pill ${cls}">${log.action}</span></td>
+            <td style="font-size:13px;color:var(--text-muted)">${log.entity??'—'}</td>
+            <td><span class="detail-json" title="${log.details?JSON.stringify(log.details):''}">${detail}</span></td>
+            <td style="font-size:12px;color:var(--text-muted);font-family:monospace">${log.user_id?.substring(0,8)??'system'}…</td>
+            <td style="font-size:12px;color:var(--text-muted)">${UI.formatDate(log.created_at)} <span style="color:var(--text-dim)">${time}</span></td>
+          </tr>`;
+        }).join('');
+
+    renderPagination();
+  }
+
+  function renderPagination() {
+    const pages = Math.ceil(total/pageSize);
+    const pg = document.getElementById('audit-pagination');
+    if (pages<=1) { pg.innerHTML=''; return; }
+    let html = `<button class="page-btn" ${page===1?'disabled':''} onclick="changePage(${page-1})">‹</button>`;
+    for (let i=1;i<=pages;i++) {
+      if (i===1||i===pages||Math.abs(i-page)<=1)
+        html+=`<button class="page-btn${i===page?' active':''}" onclick="changePage(${i})">${i}</button>`;
+      else if (Math.abs(i-page)===2)
+        html+=`<span style="color:var(--text-dim);padding:0 4px">…</span>`;
+    }
+    html+=`<button class="page-btn" ${page===pages?'disabled':''} onclick="changePage(${page+1})">›</button>`;
+    pg.innerHTML = html;
+  }
+
+  window.changePage = function(p) { page=p; load(); };
+
+  function nextDay(d) { const dt=new Date(d); dt.setDate(dt.getDate()+1); return dt.toISOString().split('T')[0]; }
+
+  document.getElementById('filter-action').addEventListener('change', e=>{ filterAction=e.target.value; page=1; load(); });
+  document.getElementById('filter-entity').addEventListener('change', e=>{ filterEntity=e.target.value; page=1; load(); });
+  document.getElementById('filter-date').addEventListener('change', e=>{ filterDate=e.target.value; page=1; load(); });
+  document.getElementById('btn-clear-filters').addEventListener('click', ()=>{
+    filterAction=filterEntity=filterDate='';
+    document.getElementById('filter-action').value='';
+    document.getElementById('filter-entity').value='';
+    document.getElementById('filter-date').value='';
+    page=1; load();
+  });
+
+  load();
+});
+</script>
+</body>
+</html>
